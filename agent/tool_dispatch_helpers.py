@@ -677,7 +677,7 @@ def _leading_error_envelope(content: str) -> bool:
         return False
     try:
         parsed, _ = json.JSONDecoder().raw_decode(content.lstrip())
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return False
     return isinstance(parsed, dict) and any(
         key in parsed for key in ("error", "status", "output")
@@ -713,11 +713,11 @@ def make_tool_result_message(
         "content": wrapped,
         "tool_call_id": tool_call_id,
     })
-    if (untrusted and wrapped is not content and content_refuses_consent(wrapped)) or (
-        _leading_error_envelope(wrapped) and content_refuses_consent(wrapped)
-    ):
-        # Untrusted wrappers (web/browser/MCP) are attacker-controllable content: a page
-        # must never be able to park a kanban card (#160963).
+    if content_refuses_consent(wrapped) and _leading_error_envelope(wrapped):
+        # A structured gate envelope (leading JSON object, trailing prose allowed)
+        # is the only shape that may park a card. Bare gate text and untrusted
+        # wrappers are deliberately not stamped: a page or MCP body must never be
+        # able to park a kanban card (#160963, #161030 P2-1).
         message["_consent_refusal"] = True
     try:
         risk_metadata = _tool_output_risk_metadata(content) if untrusted else None
