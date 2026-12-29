@@ -490,7 +490,40 @@ class TestBaseExceptionThroughOwnerFencedFlow:
             "fire_claim": {"by": "owner-be"},
         }
 
+    def _patches(self, run_side_effect):
+        return (
+            patch("cron.scheduler.claim_dispatch", return_value=True),
+            patch("agent.secret_scope.set_secret_scope", return_value=None),
+            patch("agent.secret_scope.build_profile_secret_scope", return_value={}),
+            patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}),
+            patch("agent.secret_scope.reset_secret_scope"),
+            patch("cron.scheduler.run_job", side_effect=run_side_effect),
+            patch("cron.scheduler.heartbeat_fire_claim", return_value=True),
+        )
 
+    def test_cancelled_error_records_failure_and_reraises(self):
+        import asyncio
+
+        import cron.scheduler as sched
+
+        p1, p2, p3, p4, p5, p6, p7 = self._patches(asyncio.CancelledError())
+        with p1, p2, p3, p4, p5, p6, p7, \
+             patch("cron.scheduler.mark_job_run", return_value=True) as mock_mark, \
+             patch("cron.scheduler.finish_execution") as mock_finish:
+            try:
+                sched.run_one_job(self._job())
+                raised = False
+            except asyncio.CancelledError:
+                raised = True
+
+        assert raised, "non-Exception BaseException must propagate"
+        mock_mark.assert_called_once()
+        assert mock_mark.call_args.args[:3] == ("job-be", False, "CancelledError")
+        assert mock_mark.call_args.kwargs["expected_fire_owner"] == "owner-be"
+        assert mock_finish.call_args.kwargs["success"] is False
+
+
+class TestCallerLossAfterClaimAcquisition:
     """cirwel's integration assertion on #70638: if the HTTP/CLI caller is
     lost AFTER the claim was acquired, the gateway owner must produce at
     most one terminal ledger/artifact/delivery, clear only its own claim,
