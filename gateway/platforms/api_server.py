@@ -2520,7 +2520,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from hermes_cli.web_routers.sessions import search_sessions_core
         from persistence.core.errors import SearchIndexCorrupt
         try:
-            payload = await asyncio.to_thread(
+            payload = await _api_drain.drain_gate(self).to_thread(
                 search_sessions_core, store,
                 q=q, limit=limit, profile=_api_request_profile.get(),
                 source=request.query.get("source") or None,
