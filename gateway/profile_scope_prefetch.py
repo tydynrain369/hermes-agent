@@ -244,7 +244,12 @@ async def prepared_profile_runtime_scope(profile_home: Path):
         logger.debug("Scope preparation for %s was invalidated; binding uncached off-loop", profile_home, exc_info=True)
         secrets, terminal = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
-        with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal):
+        # Record the uncached preparation under the current generation: the stale generation from
+        # the failed attempt would drop the cache entry on the next invalidation and, worse, a
+        # double invalidation could let the loop read the scope synchronously.
+        current_generation = scope_generation()
+        with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
+                remember_prepared(profile_home, (secrets, terminal), current_generation):
             yield
         return
     with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
