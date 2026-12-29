@@ -1344,11 +1344,11 @@ def _summarize_refused_tool_result(
     tool_name: str, args: dict, content: str, disposition: str | None = None,
 ) -> str | None:
     """Preserve non-completion and no-retry instructions before any tool-specific success summary."""
-    payload = _result_dict(content)
-    status = payload.get("status")
-    error = payload.get("error") if isinstance(payload.get("error"), str) else ""
-    if not error and content.lstrip().startswith("BLOCKED"):
-        error = content.strip()
+    # Late import: gate_refusal_parts lives with the dispatch helpers and must not be imported
+    # at module load (stubs is pulled in by the compaction path before the tool layer is ready).
+    from agent.tool_dispatch_helpers import gate_refusal_parts
+
+    status, error = gate_refusal_parts(content)
     if status == "pending_approval":
         outcome = "awaiting the user's approval, not run"
     elif error and (status == "blocked" or error.lstrip().startswith("BLOCKED")):
