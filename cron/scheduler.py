@@ -611,9 +611,8 @@ _running_job_ids: set = set()
 # every terminal write uses), so gateway shutdown can mark an interrupted ladder re-run without
 # re-deriving the identity (no dispatch snapshot and no store/ledger read exist there: #160910).
 _running_fire_owners: dict[tuple, dict[object, tuple[Optional[str], Path, bool]]] = {}
-# Parent gateway threads synchronously waiting on restart-safe scope workers.
-# Shutdown must not misclassify these as ownerless in-process runs: the tool
-# process sweep cannot reach the worker's transient scope.
+# Parent gateway threads waiting on genuinely restart-safe workers (scoped + no_agent).
+# Shutdown must not misclassify these as in-process runs: kill_all cannot reach their scope.
 _restart_safe_waiter_job_ids: set = set()
 # in-flight key -> pid of the external worker executing it (absent for in-process runs).
 _running_worker_pids: dict[tuple, int] = {}
