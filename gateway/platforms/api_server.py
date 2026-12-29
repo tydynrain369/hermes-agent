@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- #159820 adds one handler; the module is 37 lines over cap,
+# time-boxed pending the prescribed split into a topic module (reviewed by Tydyn).
 """OpenAI-compatible API server platform adapter (aiohttp).
 
 Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and
