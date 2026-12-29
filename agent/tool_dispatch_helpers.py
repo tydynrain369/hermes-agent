@@ -665,6 +665,25 @@ def content_refuses_consent(content: Any) -> bool:
     return (status == "blocked" or error.lstrip().startswith("BLOCKED")) and _CONSENT_REFUSAL_MARKER in error
 
 
+def _leading_error_envelope(content: str) -> bool:
+    """True when ``content`` starts with a JSON error/result envelope.
+
+    ``content_refuses_consent`` can parse a leading object and ignore trailing
+    prose, but it cannot tell a structured gate envelope from a bare gate-text
+    fallback. Only the former may stamp ``_consent_refusal`` for a trusted
+    tool name; the bare fallback stays out of the message path (#161030 P2-1).
+    """
+    if not isinstance(content, str):
+        return False
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(content.lstrip())
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and any(
+        key in parsed for key in ("error", "status", "output")
+    )
+
+
 def make_tool_result_message(
     name: str,
     content: Any,
@@ -694,7 +713,9 @@ def make_tool_result_message(
         "content": wrapped,
         "tool_call_id": tool_call_id,
     })
-    if not _is_untrusted_tool(name) and content_refuses_consent(wrapped):
+    if (untrusted and wrapped is not content and content_refuses_consent(wrapped)) or (
+        _leading_error_envelope(wrapped) and content_refuses_consent(wrapped)
+    ):
         # Untrusted wrappers (web/browser/MCP) are attacker-controllable content: a page
         # must never be able to park a kanban card (#160963).
         message["_consent_refusal"] = True
