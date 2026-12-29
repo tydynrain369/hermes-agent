@@ -1,5 +1,3 @@
-# health: allow FILE_LINES -- #159820 adds one handler; the module is 37 lines over cap,
-# time-boxed pending the prescribed split into a topic module (reviewed by Tydyn).
 """OpenAI-compatible API server platform adapter (aiohttp).
 
 Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and
@@ -27,6 +25,8 @@ import uuid
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from gateway.platforms.api_server_topics import _SessionEventQueue
 
 # _resolve_request_profile result for a /p/<profile>/ prefix this gateway does not serve (-> 404);
 # distinct from None (no prefix / multiplexing off -> default profile).
@@ -907,66 +907,6 @@ class _ProviderAuthResolutionError(RuntimeError):
         label = t("platform.api_server.provider_rate_limited" if self.is_rate_limited()
                   else "platform.api_server.provider_auth_failed")
         return t("platform.api_server.provider_error_line", label=label, error=self)
-
-
-class _SessionEventQueue:
-    """Ordered SSE event queue for one /api/sessions/{id}/chat/stream run. ``payload`` stamps
-    session_id/run_id/seq/ts; ``enqueue`` is executor-thread safe (hops onto the owning loop)."""
-
-    def __init__(self, session_id: str, run_id: str):
-        self.loop = asyncio.get_running_loop()
-        self.queue: asyncio.Queue[Optional[tuple[str, dict[str, Any]]]] = asyncio.Queue()
-        self.session_id = session_id
-        self.run_id = run_id
-        self.seq = 0
-        # Cross-thread puts handed to the loop and not yet applied. The loop does not order them
-        # against the worker future's completion, so the turn's terminal frames wait on flush().
-        self._inflight = 0
-        self._inflight_lock = threading.Lock()
-
-    def payload(self, name: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        self.seq += 1
-        payload.setdefault("session_id", self.session_id)
-        payload.setdefault("run_id", self.run_id)
-        payload.setdefault("seq", self.seq)
-        payload.setdefault("ts", time.time())
-        return name, payload
-
-    def enqueue(self, name: str, payload: dict[str, Any]) -> None:
-        event = self.payload(name, payload)
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-        if running_loop is self.loop:
-            self.queue.put_nowait(event)
-            return
-        with self._inflight_lock:
-            self._inflight += 1
-
-        def _apply() -> None:
-            try:
-                self.queue.put_nowait(event)
-            finally:
-                self._settle_one()
-        try:
-            self.loop.call_soon_threadsafe(_apply)
-        except RuntimeError:  # loop closed: the stream is gone, nothing left to deliver to
-            self._settle_one()
-
-    def _settle_one(self) -> None:
-        with self._inflight_lock:
-            self._inflight -= 1
-
-    async def flush(self) -> None:
-        """Wait until every event a worker thread enqueued has reached the queue. Call it before
-        the terminal frames: a commentary/delta/approval handed over before the worker returned
-        otherwise lands after ``done``/``None`` and the reader never sees it."""
-        while True:
-            with self._inflight_lock:
-                if not self._inflight:
-                    return
-            await asyncio.sleep(0)
 
 
 def _room_grant_delegate(name: str):
