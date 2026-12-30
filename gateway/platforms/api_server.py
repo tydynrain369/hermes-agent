@@ -2508,9 +2508,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         Shares the dashboard's three-lane search core (``search_sessions_core`` in
         hermes_cli/web_routers/sessions.py) so both surfaces dedup compression
         lineages identically. Without this route a request fell through to
-        ``/api/sessions/{session_id}``, 404'd on the literal id "search", and the
-        desktop client swallowed the error — silently degrading desktop session
-        search to the locally-loaded sidebar window (#159741).
+        ``/api/sessions/{session_id}``, 404'd on the literal id "search", and
+        external API clients got a bare 404 ``session_not_found`` (#159741). The
+        desktop-side symptom is tracked separately (#159741) — this port does not
+        assert it is the same degradation path.
         """
         q = request.query.get("q") or ""
         if not q.strip():
@@ -2519,9 +2520,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if store is None:
             return self._session_db_unavailable()
         limit = self._parse_nonnegative_int(request.query.get("limit"), default=20, maximum=100)
-        from hermes_cli.web_routers.sessions import search_sessions_core
-        from persistence.core.errors import SearchIndexCorrupt
         try:
+            from hermes_cli.web_routers.sessions import search_sessions_core
+            from persistence.core.errors import CorruptStoreError, SearchIndexCorrupt
+            from fastapi import HTTPException
             payload = await _api_drain.drain_gate(self).to_thread(
                 search_sessions_core, store,
                 q=q, limit=limit, profile=_api_request_profile.get(),
@@ -2531,6 +2533,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         except SearchIndexCorrupt as exc:
             logger.error("GET /api/sessions/search: search index corrupt: %s", exc)
             return self._session_db_unavailable()
+        except CorruptStoreError as exc:
+            logger.error("GET /api/sessions/search: store corrupt: %s", exc)
+            return self._session_db_unavailable()
+        except HTTPException as exc:
+            logger.warning("GET /api/sessions/search: profile request rejected: %s", exc)
+            return _error_response(str(exc), exc.status)
         except Exception:
             logger.exception("GET /api/sessions/search failed")
             return _error_response("Search failed", 500)
