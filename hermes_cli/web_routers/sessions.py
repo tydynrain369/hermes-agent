@@ -494,8 +494,7 @@ def search_sessions_core(
     """Search one already-opened store by session id, FTS5 message content and title.
 
     The shared three-lane payload builder behind the dashboard route and the gateway
-    API server's ``GET /api/sessions/search`` (the gateway port fixes #159741: the
-    desktop's server-side search lane used to 404 through ``/api/sessions/{session_id}``).
+    API server's ``GET /api/sessions/search`` (the gateway port fixes #159741).
     Results are deduped by compression lineage, not raw ``session_id``: auto-compression
     rotates a chat onto a fresh id and leaves the old segment in the FTS index. Branches
     also use ``parent_session_id`` but are real alternate conversations — they are NOT

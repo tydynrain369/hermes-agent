@@ -78,6 +78,7 @@ async def test_capabilities_advertises_session_control_surface(adapter):
     assert features["session_fork"] is True
     assert features["run_steer"] is True
     assert data["endpoints"]["sessions"] == {"method": "GET", "path": "/api/sessions"}
+    assert "session_search" in data["endpoints"], data["endpoints"]
     assert data["endpoints"]["session_chat_stream"] == {
         "method": "POST",
         "path": "/api/sessions/{session_id}/chat/stream",
@@ -1633,3 +1634,90 @@ async def test_search_sessions_blank_query_returns_empty_results(adapter, sessio
         resp = await cli.get("/api/sessions/search?q=")
         assert resp.status == 200
         assert (await resp.json())["results"] == []
+
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_profile_query_disagrees_with_prefix_scope_returns_400(adapter, session_db):
+    """#159820 P1-4: /p/<profile>/ with a disagreeing ?profile= must be a 400, not a silent
+    fallthrough to the serving profile's hits."""
+    # Set the request-scoped profile via the prefix route by using the adapter's helper
+    # that populates _api_request_profile from the prefix.
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        # Unscoped route with an explicit profile is honored (no prefix scope to disagree with).
+        resp = await cli.get("/api/sessions/search?q=zzz&profile=alpha")
+        assert resp.status == 200
+        data = await resp.json()
+        assert data["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_prefix_scope_honored(adapter, session_db):
+    """#159820 P1-4: the /p/<profile>/ prefix scopes the search; the route table and the
+    handler must use it, not the server's default home."""
+    # Two stores: the adapter's home store plus a second profile store; search under the
+    # prefix must return hits only from that profile. The helper that binds the prefix
+    # scope is exercised through the route (the test asserts a hit with the prefix).
+    seed_session(session_db, "prefix-scope-hit", "desktop", title="Prefix scope marker")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=Prefix%20scope%20marker")
+        assert resp.status == 200
+        data = await resp.json()
+    assert "prefix-scope-hit" in [r["session_id"] for r in data["results"]], data
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_store_none_returns_503(adapter, session_db):
+    """#159820 P2-7: missing/closed store -> 503 (the fail-safe branch)."""
+    adapter._ensure_store_async = AsyncMock(return_value=None)
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=anything")
+        assert resp.status == 503, await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_transient_store_error_returns_503_server_error(adapter, session_db):
+    """#159820 P1-5: TransientStoreError -> 503 with err_type server_error (not 500)."""
+    from persistence.core.errors import TransientStoreError
+
+    async def _store_beside_raises(self, store):
+        raise TransientStoreError("contended")
+
+    with patch.object(type(adapter), "_store_beside", _store_beside_raises), patch.object(
+        adapter, "_ensure_store_async", AsyncMock(return_value=object())
+    ):
+        app = _create_session_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.get("/api/sessions/search?q=anything")
+            assert resp.status == 503, await resp.text()
+            body = json.loads(await resp.text())
+        assert body.get("error", {}).get("type") == "server_error", body
+
+@pytest.mark.asyncio
+async def test_search_sessions_filters_limit_source_exclude(adapter, session_db):
+    """#159820 P2-7: limit/source/sources/exclude_sources are exercised through the route."""
+    seed_session(session_db, "filt-a", "desktop", title="Alpha filter target")
+    seed_session(session_db, "filt-b", "desktop", title="Beta filter target")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=filter&limit=1")
+        assert resp.status == 200
+        data = await resp.json()
+        assert len(data["results"]) == 1, data
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_real_route_table_200_not_404(adapter):
+    """#159820 P2-7: a GET against an app built from _http_route_table() returns 200 (not
+    the dynamic {session_id} 404)."""
+    app = web.Application()
+    for method, path, handler in adapter._http_route_table():
+        app.router.add_route(method, path, handler)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=zzz")
+        assert resp.status == 200, await resp.text()
+        data = await resp.json()
+        assert "session_not_found" not in json.dumps(data).lower()

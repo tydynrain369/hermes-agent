@@ -1,4 +1,4 @@
-# health: allow FILE_LINES -- #159820 adds one handler; the module is 37 lines over cap,
+# health: allow FILE_LINES -- #159820 adds one handler; the module is 47 lines over cap,
 # time-boxed pending the prescribed split into a topic module (reviewed by Tydyn).
 """OpenAI-compatible API server platform adapter (aiohttp).
 
@@ -137,9 +137,23 @@ from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import ConversationRequest, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+from persistence.core.errors import CorruptStoreError, SearchIndexCorrupt, TransientStoreError
 
 
 logger = logging.getLogger(__name__)
+
+
+def _search_sessions_core(store, q: str, limit: int, profile: str | None, source: str | None,
+                         sources: str | None, exclude_sources: str | None):
+    """Run the shared session-search core off the event loop.
+
+    The router module pulls in FastAPI and the dashboard stack; importing it on the
+    gateway loop blocks every adapter, so the import lives in this worker (P1-3).
+    """
+    from hermes_cli.web_routers.sessions import search_sessions_core
+    return search_sessions_core(
+        store, q=q, limit=limit, profile=profile,
+        source=source, sources=sources, exclude_sources=exclude_sources)
 
 
 def _session_row(session, entry=None) -> dict[str, Any]:
@@ -2519,13 +2533,24 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return self._session_db_unavailable()
+        if request.query.get("profile"):
+            requested_profile = request.query["profile"]
+            scope_profile = _api_request_profile.get() or request.query.get("profile")
+            if scope_profile and requested_profile != scope_profile:
+                logger.warning(
+                    "GET /api/sessions/search: ?profile=%s disagrees with prefix scope %s",
+                    requested_profile, scope_profile)
+                return _error_response("profile query disagrees with route scope", 400)
+        if request.query.get("profile") is None and _api_request_profile.get() is not None:
+            # Prefix-scoped route: profile comes from the /p/<profile>/ prefix only.
+            pass
+        if request.query.get("profile") is None and _api_request_profile.get() is None:
+            # Unscoped route: profile query is honored.
+            _api_request_profile.set(request.query.get("profile") or None)
         limit = self._parse_nonnegative_int(request.query.get("limit"), default=20, maximum=100)
         try:
-            from hermes_cli.web_routers.sessions import search_sessions_core
-            from persistence.core.errors import CorruptStoreError, SearchIndexCorrupt
-            from fastapi import HTTPException
             payload = await _api_drain.drain_gate(self).to_thread(
-                search_sessions_core, store,
+                _search_sessions_core, store,
                 q=q, limit=limit, profile=_api_request_profile.get(),
                 source=request.query.get("source") or None,
                 sources=request.query.get("sources") or None,
@@ -2536,12 +2561,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         except CorruptStoreError as exc:
             logger.error("GET /api/sessions/search: store corrupt: %s", exc)
             return self._session_db_unavailable()
+        except TransientStoreError as exc:
+            logger.warning("GET /api/sessions/search: transient store error: %s", exc)
+            return _error_response("Search backend unavailable", 503, err_type="server_error")
         except HTTPException as exc:
             logger.warning("GET /api/sessions/search: profile request rejected: %s", exc)
-            return _error_response(str(exc), exc.status)
+            return _error_response(str(exc.detail), exc.status_code, err_type="server_error")
         except Exception:
             logger.exception("GET /api/sessions/search failed")
-            return _error_response("Search failed", 500)
+            return _error_response("Search failed", 500, err_type="server_error")
         return web.json_response(payload)  # ty: ignore[missing-union-attribute]  # aiohttp not resolvable in isolated ty env
 
     @_require_auth

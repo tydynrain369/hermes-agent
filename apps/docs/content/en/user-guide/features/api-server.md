@@ -786,7 +786,7 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`). Each row carries the shared read state: `unread` and the `last_read_at` watermark (`null` = never tracked, read; `0` = marked unread), the watermark the Dashboard and Desktop read |
+| `GET` | `/api/sessions/search` | Full-text search over session id, message content (FTS5) and titles — three-lane dedup by compression lineage. `q` (required, blank returns empty results), `limit` (1-100, default 20), `source`, `sources`, `exclude_sources`. Returns `{"results": [...]}` with each row carrying `session_id`, `title`, `profile`, `snippet` and the shared read state. Scoping: the route is prefix-scoped — `/p/<profile>/` sets the scope and a `?profile=` that disagrees with it returns 400; on the unprefixed route an explicit `?profile=` is honored | `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`). Each row carries the shared read state: `unread` and the `last_read_at` watermark (`null` = never tracked, read; `0` = marked unread), the watermark the Dashboard and Desktop read |
 | `POST` | `/api/sessions` | Create an empty session |
 | `GET` | `/api/sessions/{id}` | Read session metadata |
 | `PATCH` | `/api/sessions/{id}` | Update title, `end_reason`, `pinned`, `archived`, `hidden`, or `unread` (`false` stamps `last_read_at` now, `true` marks it unread) |
