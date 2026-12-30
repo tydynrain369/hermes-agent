@@ -150,7 +150,7 @@ def _search_sessions_core(store, q: str, limit: int, profile: str | None, source
     The router module pulls in FastAPI and the dashboard stack; importing it on the
     gateway loop blocks every adapter, so the import lives in this worker (P1-3).
     """
-    from hermes_cli.web_routers.sessions import search_sessions_core
+    from gateway.platforms.session_search_core import search_sessions_core
     return search_sessions_core(
         store, q=q, limit=limit, profile=profile,
         source=source, sources=sources, exclude_sources=exclude_sources)
@@ -2524,8 +2524,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lineages identically. Without this route a request fell through to
         ``/api/sessions/{session_id}``, 404'd on the literal id "search", and
         external API clients got a bare 404 ``session_not_found`` (#159741). The
-        desktop-side symptom is tracked separately (#159741) — this port does not
-        assert it is the same degradation path.
+        # The desktop-side symptom is tracked separately (#159741); this port is #159820
+        # and does not assert it is the same degradation path.
         """
         q = request.query.get("q") or ""
         if not q.strip():
