@@ -143,6 +143,15 @@ from persistence.core.errors import CorruptStoreError, SearchIndexCorrupt, Trans
 logger = logging.getLogger(__name__)
 
 
+class _ProfileRejected(Exception):
+    """Profile-scoping rejection raised from the worker; carries the FastAPI status/detail without importing FastAPI here."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
 def _search_sessions_core(store, q: str, limit: int, profile: str | None, source: str | None,
                          sources: str | None, exclude_sources: str | None):
     """Run the shared session-search core off the event loop.
@@ -150,10 +159,15 @@ def _search_sessions_core(store, q: str, limit: int, profile: str | None, source
     The router module pulls in FastAPI and the dashboard stack; importing it on the
     gateway loop blocks every adapter, so the import lives in this worker (P1-3).
     """
+    from fastapi import HTTPException
+
     from gateway.platforms.session_search_core import search_sessions_core
-    return search_sessions_core(
-        store, q=q, limit=limit, profile=profile,
-        source=source, sources=sources, exclude_sources=exclude_sources)
+    try:
+        return search_sessions_core(
+            store, q=q, limit=limit, profile=profile,
+            source=source, sources=sources, exclude_sources=exclude_sources)
+    except HTTPException as exc:
+        raise _ProfileRejected(exc.status_code, str(exc.detail)) from exc
 
 
 def _session_row(session, entry=None) -> dict[str, Any]:
@@ -2541,12 +2555,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     "GET /api/sessions/search: ?profile=%s disagrees with prefix scope %s",
                     requested_profile, scope_profile)
                 return _error_response("profile query disagrees with route scope", 400)
-        if request.query.get("profile") is None and _api_request_profile.get() is not None:
-            # Prefix-scoped route: profile comes from the /p/<profile>/ prefix only.
-            pass
-        if request.query.get("profile") is None and _api_request_profile.get() is None:
-            # Unscoped route: profile query is honored.
-            _api_request_profile.set(request.query.get("profile") or None)
+        if request.query.get("profile") is not None and _api_request_profile.get() is None:
+            # Unscoped route: the prefix middleware owns profile scoping, so ?profile= is refused
+            # rather than applied after the store was resolved for the launch home.
+            return _error_response("?profile= requires the /p/<profile>/ prefix route", 400)
         limit = self._parse_nonnegative_int(request.query.get("limit"), default=20, maximum=100)
         try:
             payload = await _api_drain.drain_gate(self).to_thread(
@@ -2564,9 +2576,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         except TransientStoreError as exc:
             logger.warning("GET /api/sessions/search: transient store error: %s", exc)
             return _error_response("Search backend unavailable", 503, err_type="server_error")
-        except HTTPException as exc:
+        except _ProfileRejected as exc:
             logger.warning("GET /api/sessions/search: profile request rejected: %s", exc)
-            return _error_response(str(exc.detail), exc.status_code, err_type="server_error")
+            return _error_response(exc.detail, exc.status, err_type="server_error")
         except Exception:
             logger.exception("GET /api/sessions/search failed")
             return _error_response("Search failed", 500, err_type="server_error")

@@ -1641,15 +1641,13 @@ async def test_search_sessions_blank_query_returns_empty_results(adapter, sessio
 async def test_search_sessions_profile_query_disagrees_with_prefix_scope_returns_400(adapter, session_db):
     """#159820 P1-4: /p/<profile>/ with a disagreeing ?profile= must be a 400, not a silent
     fallthrough to the serving profile's hits."""
-    # Set the request-scoped profile via the prefix route by using the adapter's helper
-    # that populates _api_request_profile from the prefix.
+    # The unscoped route refuses ?profile= (the /p/<profile>/ prefix owns scoping).
     app = _create_session_app(adapter)
     async with TestClient(TestServer(app)) as cli:
-        # Unscoped route with an explicit profile is honored (no prefix scope to disagree with).
         resp = await cli.get("/api/sessions/search?q=zzz&profile=alpha")
-        assert resp.status == 200
+        assert resp.status == 400, await resp.text()
         data = await resp.json()
-        assert data["results"] == []
+        assert "error" in data, data
 
 
 @pytest.mark.asyncio
@@ -1683,10 +1681,12 @@ async def test_search_sessions_transient_store_error_returns_503_server_error(ad
     """#159820 P1-5: TransientStoreError -> 503 with err_type server_error (not 500)."""
     from persistence.core.errors import TransientStoreError
 
-    async def _store_beside_raises(self, store):
+    def _core_raises(store, q, limit, profile, source, sources, exclude_sources):
         raise TransientStoreError("contended")
 
-    with patch.object(type(adapter), "_store_beside", _store_beside_raises), patch.object(
+    from gateway.platforms import api_server
+
+    with patch.object(api_server, "_search_sessions_core", _core_raises), patch.object(
         adapter, "_ensure_store_async", AsyncMock(return_value=object())
     ):
         app = _create_session_app(adapter)
