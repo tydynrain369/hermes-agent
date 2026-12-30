@@ -2502,7 +2502,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "limit": limit, "offset": offset, "has_more": windowed >= limit})
 
     @_require_auth
-    async def _handle_search_sessions(self, request: web.Request) -> web.Response:
+    async def _handle_search_sessions(self, request: web.Request) -> web.Response:  # ty: ignore[missing-union-attribute]  # aiohttp not resolvable in isolated ty env
         """GET /api/sessions/search — id, FTS-content and title lanes over the profile-scoped store.
 
         Shares the dashboard's three-lane search core (``search_sessions_core`` in
@@ -2514,7 +2514,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """
         q = request.query.get("q") or ""
         if not q.strip():
-            return web.json_response({"results": []})
+            return web.json_response({"results": []})  # ty: ignore[missing-union-attribute]  # aiohttp not resolvable in isolated ty env
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return self._session_db_unavailable()
@@ -2534,7 +2534,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         except Exception:
             logger.exception("GET /api/sessions/search failed")
             return _error_response("Search failed", 500)
-        return web.json_response(payload)
+        return web.json_response(payload)  # ty: ignore[missing-union-attribute]  # aiohttp not resolvable in isolated ty env
 
     @_require_auth
     async def _handle_create_session(self, request: web.Request) -> web.Response:
